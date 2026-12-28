@@ -77,3 +77,52 @@ export async function createFramegate(source = new URL('./framegate.wasm', impor
     }
   }
 }
+
+// Consume arbitrary byte boundaries with one reusable Wasm session. Yield
+// summaries instead of retaining an unbounded list of per-frame differences.
+export async function* motionEvents(open,chunks,width,height,
+  {channels=1,threshold=0,minimum=1,startHits=1,endQuiet=1}={}){
+  const size=width*height*channels
+  if(![width,height,channels,threshold,minimum,startHits,endQuiet].every(Number.isSafeInteger)||
+    width<1||height<1||![1,3,4].includes(channels)||size>67108864||minimum<1||
+    minimum>width*height||threshold<0||threshold>255||startHits<1||endQuiet<1)
+    throw RangeError('Invalid frame or event settings')
+  const frame=new Uint8Array(size), session=open(width,height,{channels})
+  let used=0,index=0,current=null,quiet=0
+  try{
+    for await(const bytes of chunks){
+      if(!(bytes instanceof Uint8Array))throw TypeError('Expected byte chunks')
+      let i=0
+      while(i<bytes.length){
+        const length=Math.min(bytes.length-i,size-used)
+        frame.set(bytes.subarray(i,i+length),used)
+        i+=length
+        used+=length
+        if(used!==size)continue
+        used=0
+        const result=session.push(frame,threshold)
+        const here=index++
+        if(!result)continue
+        if(result.count>=minimum){
+          quiet=0
+          if(!current)current={start:here,end:here,hits:0,peak:0,peakFrame:here}
+          current.hits++
+          current.end=here+1
+          if(result.count>current.peak){
+            current.peak=result.count
+            current.peakFrame=here
+          }
+        }else if(current){
+          if(current.hits<startHits){current=null;quiet=0}
+          else if(++quiet>=endQuiet){
+            yield current
+            current=null
+            quiet=0
+          }
+        }
+      }
+    }
+    if(used)throw RangeError('Truncated final frame')
+    if(current&&current.hits>=startHits)yield current
+  }finally{session.close()}
+}
