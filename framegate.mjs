@@ -126,3 +126,45 @@ export async function* motionEvents(open,chunks,width,height,
     if(current&&current.hits>=startHits)yield current
   }finally{session.close()}
 }
+
+// Each camera zone owns its own previous frame and Blood comparison context.
+export function watchZones(open,width,height,zones,{channels=1,maxBytes=134217728}={}){
+  const size=width*height*channels
+  if(!Array.isArray(zones)||!zones.length||zones.length>64||![1,3,4].includes(channels)||
+    ![width,height,maxBytes].every(x=>Number.isSafeInteger(x)&&x>0)||size*2*zones.length>maxBytes)
+    throw RangeError('Invalid layout or frame memory budget')
+  const ids=new Set()
+  const settings=Array.from(zones,({id,roi,threshold=0,minimum=1})=>{
+    if(typeof id!=='string'||!id||ids.has(id)||!Array.isArray(roi)||roi.length!==4||
+       !Array.from(roi).every(x=>Number.isInteger(x)&&x>=0)||!roi[2]||!roi[3]||
+       roi[0]+roi[2]>width||roi[1]+roi[3]>height||!Number.isInteger(threshold)||
+       threshold<0||threshold>255||!Number.isInteger(minimum)||minimum<1||minimum>roi[2]*roi[3])
+      throw RangeError('Invalid zone')
+    ids.add(id)
+    return {id,roi:roi.slice(),threshold,minimum}
+  })
+  let sessions=[],closed=false,last=null
+  function close(){
+    for(const session of sessions)session.close()
+    sessions=[];closed=true
+  }
+  try{
+    for(const {roi} of settings)sessions.push(open(width,height,{channels,roi}))
+  }catch(error){close();throw error}
+  function push(frame,time){
+    if(closed)throw Error('Monitor closed')
+    if(!(frame instanceof Uint8Array)||frame.length!==size||!Number.isSafeInteger(time)||
+       (last!==null&&time<=last))throw RangeError('Expected a complete frame and increasing timestamp')
+    const previous=last
+    const results=[]
+    try{
+      for(const [i,{id,threshold,minimum}] of settings.entries()){
+        const r=sessions[i].push(frame,threshold)
+        if(r)results.push({id,count:r.count,rect:r.rect,active:r.count>=minimum})
+      }
+    }catch(error){close();throw error}
+    last=time
+    return {time,previous,results}
+  }
+  return {push,close}
+}
