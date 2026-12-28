@@ -217,3 +217,108 @@ export async function* zoneEvents(open,frames,width,height,zones,
     yield* flush('end')
   }finally{monitor.close()}
 }
+
+// Summaries are attributed to the timestamp of the newer frame.
+export async function* zoneWindows(open,frames,width,height,zones,
+    {interval,origin=0,channels=1,maxGap=Infinity,maxBytes=134217728}={}){
+  if(!Number.isSafeInteger(interval)||interval<1||!Number.isSafeInteger(origin)||
+     !(maxGap===Infinity||Number.isSafeInteger(maxGap)&&maxGap>0))throw RangeError('Invalid window settings')
+  const create=()=>watchZones(open,width,height,zones,{channels,maxBytes})
+  let monitor=create(),last=null,window=null
+  const ids=zones.map(z=>z.id)
+  try{
+    for await(const {frame,time} of frames){
+      if(!Number.isSafeInteger(time-origin)||(last!==null&&time<=last))throw RangeError('Invalid timestamp')
+      const start=origin+Math.floor((time-origin)/interval)*interval
+      if(!Number.isSafeInteger(start)||!Number.isSafeInteger(start+interval))throw RangeError('Window overflow')
+      if(window&&window.start!==start){
+        yield window
+        window=null
+      }
+      if(!window)window={start,end:start+interval,frames:0,comparisons:0,gaps:0,
+        zones:ids.map(id=>({id,active:0,total:0,peak:0,peakTime:null}))}
+      if(last!==null&&time-last>maxGap){
+        monitor.close();monitor=create();window.gaps++
+      }
+      const {results}=monitor.push(frame,time)
+      last=time
+      window.frames++
+      if(results.length)window.comparisons++
+      for(const [i,{count,active}] of results.entries()){
+        const stat=window.zones[i]
+        stat.total+=count
+        if(!Number.isSafeInteger(stat.total))throw RangeError('Window total exceeds safe integer range')
+        stat.active+=Number(active)
+        if(stat.peakTime===null||count>stat.peak){stat.peak=count;stat.peakTime=time}
+      }
+    }
+    if(window)yield window
+  }finally{monitor.close()}
+}
+
+// Combine adjacent active tiles using their exact native, frame-relative bounds.
+export function regions(result,{minimum=1,connectivity=4}={}){
+  const {tiles,columns,rows}=result
+  if(!(tiles instanceof BigUint64Array)||!Number.isInteger(columns)||!Number.isInteger(rows)||
+     columns<1||rows<1||columns*rows>1000000||tiles.length!==5*columns*rows||
+     !Number.isSafeInteger(minimum)||minimum<1||![4,8].includes(connectivity))
+    throw RangeError('Expected a tiled result and valid region options')
+  const seen=new Uint8Array(columns*rows),stack=new Uint32Array(columns*rows),output=[]
+  const cutoff=BigInt(minimum)
+  function visit(index,used){
+    if(seen[index]||tiles[5*index]<cutoff)return used
+    seen[index]=1
+    stack[used]=index
+    return used+1
+  }
+  for(let seed=0;seed<seen.length;seed++){
+    let used=visit(seed,0)
+    if(!used)continue
+    let x=Infinity,y=Infinity,right=0,bottom=0,count=0,blocks=0
+    while(used){
+      const i=stack[--used],at=i*5,tx=Number(tiles[at+1]),ty=Number(tiles[at+2])
+      x=Math.min(x,tx);y=Math.min(y,ty)
+      right=Math.max(right,tx+Number(tiles[at+3]))
+      bottom=Math.max(bottom,ty+Number(tiles[at+4]))
+      count+=Number(tiles[at]);blocks++
+      const col=i%columns,row=Math.floor(i/columns)
+      for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+        if((dx===0&&dy===0)||(connectivity===4&&dx&&dy)||
+           col+dx<0||row+dy<0||col+dx>=columns||row+dy>=rows)continue
+        used=visit(i+dy*columns+dx,used)
+      }
+    }
+    output.push({rect:[x,y,right-x,bottom-y],count,blocks})
+  }
+  return output
+}
+
+// Calibrate minimum changed-pixel counts on a quiet recording. Keep no frames.
+export async function calibrateZones(open,frames,width,height,zones,
+  {quantile=.99,margin=1,limit=3000,signal,...options}={}){
+  if(!Number.isFinite(quantile)||quantile<=0||quantile>1||!Number.isSafeInteger(margin)||margin<1||
+     !Number.isSafeInteger(limit)||limit<1||limit>50000)throw RangeError('Invalid calibration options')
+  signal?.throwIfAborted()
+  const monitor=watchZones(open,width,height,zones,options)
+  try{
+    const settings=zones.map(({id,roi,threshold=0})=>({id,roi:roi.slice(),threshold}))
+    const counts=settings.map(()=>new Uint32Array(limit))
+    let comparisons=0
+    for await(const {frame,time} of frames){
+      signal?.throwIfAborted()
+      const {results}=monitor.push(frame,time)
+      if(!results.length)continue
+      for(const [i,result] of results.entries())counts[i][comparisons]=result.count
+      if(++comparisons===limit)break
+    }
+    signal?.throwIfAborted()
+    if(!comparisons)throw RangeError('Calibration needs two or more frames')
+    return settings.map((zone,i)=>{
+      const sorted=counts[i].subarray(0,comparisons).sort()
+      const noise=sorted[Math.ceil(quantile*comparisons)-1]
+      const area=zone.roi[2]*zone.roi[3]
+      const saturated=margin>area-noise
+      return {...zone,comparisons,noise,minimum:saturated?null:noise+margin,saturated}
+    })
+  }finally{monitor.close()}
+}
