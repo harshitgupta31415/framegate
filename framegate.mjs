@@ -168,3 +168,52 @@ export function watchZones(open,width,height,zones,{channels=1,maxBytes=13421772
   }
   return {push,close}
 }
+
+// Distinct entry and release streaks per region. No event list is retained.
+export async function* zoneEvents(open,frames,width,height,zones,
+  {channels=1,startHits=2,endQuiet=2,maxGap=Infinity,maxBytes=134217728}={}){
+  if(![startHits,endQuiet].every(v=>Number.isSafeInteger(v)&&v>0)||
+    !(maxGap===Infinity||Number.isSafeInteger(maxGap)&&maxGap>0))
+    throw RangeError('Invalid streak or gap limits')
+  const create=()=>watchZones(open,width,height,zones,{channels,maxBytes})
+  let monitor=create(),last=null
+  const states=new Map()
+  function* flush(reason){
+    for(const state of states.values()){
+      if(state.hits>=startHits)yield {...state,reason}
+    }
+    states.clear()
+  }
+  try{
+    for await(const {time,frame} of frames){
+      if(!Number.isSafeInteger(time)||(last!==null&&time<=last))throw RangeError('Expected increasing integer times')
+      if(last!==null&&time-last>maxGap){
+        yield* flush('gap')
+        monitor.close()
+        monitor=create()
+      }
+      const batch=monitor.push(frame,time)
+      last=time
+      for(const {id,count,active,rect} of batch.results){
+        let state=states.get(id)
+        if(active){
+          if(!state){
+            state={id,start:time,lastHit:time,hits:0,peak:0,peakTime:time,rect:null,quiet:0}
+            states.set(id,state)
+          }
+          state.hits++
+          state.lastHit=time
+          state.quiet=0
+          if(count>state.peak){state.peak=count;state.peakTime=time;state.rect=rect}
+        }else if(state){
+          if(state.hits<startHits)states.delete(id)
+          else if(++state.quiet>=endQuiet){
+            states.delete(id)
+            yield {...state,reason:'quiet'}
+          }
+        }
+      }
+    }
+    yield* flush('end')
+  }finally{monitor.close()}
+}
