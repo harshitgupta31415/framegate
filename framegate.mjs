@@ -69,6 +69,17 @@ export async function createFramegate(source = new URL('./framegate.wasm', impor
         ready = true
         return result
       },
+      // Only packed, unmodified gray sessions can omit rectangle tracking.
+      pushCount: channels===1 && stride===width && w===width && h===height &&
+        !tile && !scalar && typeof e.fg_count_gray==='function' ? function(frame,threshold=0){
+          validate(frame,threshold)
+          upload(frame,next)
+          const count=ready ? e.fg_count_gray(prev,size,next,size,threshold) : null
+          if(count!==null && count<0)throw Error('Invalid packed frame')
+          ;[prev,next]=[next,prev]
+          ready=true
+          return count
+        } : undefined,
       reset() { ready = false },
       close() {
         if (!closed) e.blood_free(base, bytes)
@@ -87,29 +98,38 @@ export async function* motionEvents(open,chunks,width,height,
     width<1||height<1||![1,3,4].includes(channels)||size>67108864||minimum<1||
     minimum>width*height||threshold<0||threshold>255||startHits<1||endQuiet<1)
     throw RangeError('Invalid frame or event settings')
-  const frame=new Uint8Array(size), session=open(width,height,{channels})
+  const session=open(width,height,{channels})
+  let frame
   let used=0,index=0,current=null,quiet=0
   try{
     for await(const bytes of chunks){
       if(!(bytes instanceof Uint8Array))throw TypeError('Expected byte chunks')
       let i=0
       while(i<bytes.length){
-        const length=Math.min(bytes.length-i,size-used)
-        frame.set(bytes.subarray(i,i+length),used)
-        i+=length
-        used+=length
-        if(used!==size)continue
-        used=0
-        const result=session.push(frame,threshold)
+        let image
+        if(used===0 && bytes.length-i>=size){
+          image=bytes.subarray(i,i+size)
+          i+=size
+        }else{
+          frame??=new Uint8Array(size)
+          const length=Math.min(bytes.length-i,size-used)
+          frame.set(bytes.subarray(i,i+length),used)
+          i+=length
+          used+=length
+          if(used!==size)continue
+          used=0
+          image=frame
+        }
+        const count=session.pushCount ? session.pushCount(image,threshold) : session.push(image,threshold)?.count
         const here=index++
-        if(!result)continue
-        if(result.count>=minimum){
+        if(count==null)continue
+        if(count>=minimum){
           quiet=0
           if(!current)current={start:here,end:here,hits:0,peak:0,peakFrame:here}
           current.hits++
           current.end=here+1
-          if(result.count>current.peak){
-            current.peak=result.count
+          if(count>current.peak){
+            current.peak=count
             current.peakFrame=here
           }
         }else if(current){
@@ -321,4 +341,47 @@ export async function calibrateZones(open,frames,width,height,zones,
       return {...zone,comparisons,noise,minimum:saturated?null:noise+margin,saturated}
     })
   }finally{monitor.close()}
+}
+
+// Convert confirmed motion into disjoint edit ranges. Keep only one pending clip.
+export async function* motionClips(open,chunks,width,height,
+    {preRoll=0,postRoll=0,mergeGap=0,signal,...settings}={}){
+  if(![preRoll,postRoll,mergeGap].every(v=>Number.isInteger(v)&&v>=0&&v<=2147483647))
+    throw RangeError('Use nonnegative frame counts')
+  const size=width*height*(settings.channels??1)
+  let bytes=0, pending=null
+  async function* source(){
+    signal?.throwIfAborted()
+    for await(const chunk of chunks){
+      signal?.throwIfAborted()
+      if(!(chunk instanceof Uint8Array))throw TypeError('Expected byte chunks')
+      bytes+=chunk.length
+      if(!Number.isSafeInteger(bytes)||bytes/size>2147483647)throw RangeError('Frame limit exceeded')
+      yield chunk
+    }
+  }
+  for await(const event of motionEvents(open,source(),width,height,settings)){
+    signal?.throwIfAborted()
+    const start=Math.max(0,event.start-preRoll), end=event.end+postRoll
+    if(pending&&start>pending.end+mergeGap){
+      yield pending
+      pending=null
+    }
+    if(!pending){
+      pending={start,end,events:1,hits:event.hits,peak:event.peak,peakFrame:event.peakFrame}
+    }else{
+      pending.events++
+      pending.end=end
+      pending.hits+=event.hits
+      if(event.peak>pending.peak){
+        pending.peak=event.peak
+        pending.peakFrame=event.peakFrame
+      }
+    }
+  }
+  signal?.throwIfAborted()
+  if(pending){
+    pending.end=Math.min(pending.end,bytes/size)
+    yield pending
+  }
 }

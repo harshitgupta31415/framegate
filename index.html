@@ -12,6 +12,7 @@
 <script type="module" src="app.mjs"></script>
 <script defer src="./github-stars.js"></script>
 <link rel="stylesheet" href="./family.css"><script defer src="./family.js"></script>
+<link rel="stylesheet" href="./replay.css">
 </head>
 <body>
 <div class="family" role="navigation" aria-label="Bloodstride projects">
@@ -60,6 +61,29 @@
   </div>
  </section>
  <section id="benchmarks" class="section rail">
+<div class="bs-replay" id="clip-replay" role="region" aria-labelledby="clip-replay-title">
+<div class="bs-kicker">Recorded input · 90 rounds</div>
+<h3 id="clip-replay-title">Motion clip generation</h3>
+<p>795 grayscale frames · 192 × 144 · 11 matching clips</p>
+<strong class="bs-ratio">2.93×</strong>
+<p>Throughput vs OpenCV Python on this workload. Framegate finished first against this reference in 90 of 90 rounds.</p>
+<div class="bs-bars"><div class="bs-row"><span>Framegate</span><b>12.326 ms</b></div>
+<div class="bs-rail bs-new" aria-hidden="true"><i style="--share:34.142%"></i></div>
+<div class="bs-row"><span>OpenCV Python</span><b>36.101 ms</b></div>
+<div class="bs-rail" aria-hidden="true"><i style="--share:100.000%"></i></div>
+<div class="bs-row"><span>Previous Framegate</span><b>29.810 ms</b></div>
+<div class="bs-rail" aria-hidden="true"><i style="--share:82.573%"></i></div>
+</div>
+<p class="bs-meta">Median time per full pass · Shorter is faster · 2.42× the previous build’s throughput</p>
+<p>Both paths produced the same clip boundaries, hit counts and peaks. Framegate used Node.js and WebAssembly. OpenCV used Python with one thread. The timing excludes video decoding and resizing.</p>
+<details><summary>Compare all three runs</summary>
+<p class="bs-meta">Median milliseconds per pass. Reference means OpenCV Python.</p>
+<div class="bs-round"><span>Run</span><span>Current</span><span>Ref.</span><span>Previous</span></div>
+<div class="bs-round"><span>Run 1</span><span>11.586</span><span>34.174</span><span>27.836</span></div><div class="bs-round"><span>Run 2</span><span>12.453</span><span>36.917</span><span>30.306</span></div><div class="bs-round"><span>Run 3</span><span>12.646</span><span>37.073</span><span>31.060</span></div>
+<p class="bs-meta">Windows x64 · Intel Core i5-13420H · Node.js 26.2.0 · Python 3.12.15 · OpenCV 5.1.0. Each run rotated execution order for 30 rounds after 10 warmups. Results vary by input and machine.</p>
+</details>
+<a href="https://github.com/Bloodstride-Labs/.github/tree/main/benchmarks/field/optimized">Method, source revisions and raw samples ↗</a>
+</div>
   <div class="eyebrow"><i></i> CPU benchmarks</div>
   <h2>Frame latency<span>.</span></h2>
   <p>Compare Framegate with OpenCV, NumPy, Rust wide and Rust imageproc on the same frame pairs. Each workflow returned the same changed-pixel count and bounding box. Timings use one logical CPU on a Windows 11 laptop with an Intel Core i5-13420H.</p>
